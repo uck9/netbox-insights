@@ -1,29 +1,55 @@
 from collections import defaultdict
 
+from dcim.models import Device
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
-from django.db.models import Count, Exists, Prefetch, Q
+from django.db.models import BooleanField, Case, Count, Exists, F, Q, Value, When
+from django.db.models.functions import NullIf, Trim
 from django.shortcuts import render
 from django.views import View
 
 from .asset_reports import _resolve_site
-from .reports import _csv_response, _coverage_status, _asset_state_subquery
-from ..querysets import device_insights_queryset, _active_support_assignments_subquery
+from .reports import _csv_response, _coverage_status
+from ..querysets import _active_support_assignments_subquery
 
 __all__ = ('DataValidationReportView',)
 
 # Only these device statuses are in scope for every tab of this report — retired,
 # decommissioning, offline, failed, and inventory devices are noise for data-quality
 # purposes (per explicit product decision, applied consistently across all 4 tabs).
+# (This also keeps out the unmanaged/passive devices device_insights_queryset excludes.)
 ACTIVE_STATUSES = ("active", "planned", "staged")
+
+# Device columns every row needs (see _device_row_base). The tabs deliberately do NOT
+# build on device_insights_queryset(): its ~17 per-row lifecycle/contract subqueries are
+# unused here and made each tab take ~13s on ~4k devices instead of well under 1s.
+_DEVICE_FIELDS = (
+    "id", "name", "status",
+    "site__name",
+    "device_type__model", "device_type__manufacturer__name",
+)
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
-def _dv_base_qs(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
+def _dv_base_qs(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None,
+                device_fields=(), asset_fields=None, asset_related=()):
+    """Lean device queryset for the data-validation tabs.
+
+    asset_fields: None → don't load the assigned asset; otherwise the Asset fields
+    (relative to the asset, e.g. "asset_tag") to load via a LEFT JOIN on the reverse
+    one-to-one. asset_related: Asset relations to join as well (e.g. "warranty_type").
+    """
+    related = ["site", "device_type__manufacturer"]
+    fields = [*_DEVICE_FIELDS, *device_fields]
+    if asset_fields is not None:
+        related.append("assigned_asset")
+        related += [f"assigned_asset__{r}" for r in asset_related]
+        fields += ["assigned_asset__id", *(f"assigned_asset__{f}" for f in asset_fields)]
+
     qs = (
-        device_insights_queryset()
-        .filter(status__in=ACTIVE_STATUSES)
-        .select_related("site", "tenant", "device_type__manufacturer")
+        Device.objects.filter(status__in=ACTIVE_STATUSES)
+        .select_related(*related)
+        .only(*fields)
         .order_by("site__name", "name")
     )
     if site_ids:
@@ -37,9 +63,14 @@ def _dv_base_qs(site_ids=None, manufacturer_ids=None, device_type_ids=None, tena
     return qs
 
 
+def _device_type_label(device_type):
+    if not device_type:
+        return ""
+    mfr = device_type.manufacturer.name if device_type.manufacturer else ""
+    return f"{mfr} {device_type.model}".strip() if mfr else device_type.model
+
+
 def _device_row_base(device):
-    mfr = device.device_type.manufacturer.name if device.device_type and device.device_type.manufacturer else ""
-    model = device.device_type.model if device.device_type else ""
     return {
         "pk": device.pk,
         "name": device.name or f"Device {device.pk}",
@@ -49,52 +80,68 @@ def _device_row_base(device):
         "site_pk": device.site_id,
         "site_name": device.site.name if device.site else "—",
         "device_type_pk": device.device_type_id,
-        "device_type": f"{mfr} {model}".strip() if mfr else model,
+        "device_type": _device_type_label(device.device_type),
     }
+
+
+def _both_present_and_equal(left, right):
+    """True when both trimmed values are non-blank and equal; False otherwise (incl. NULLs)."""
+    return Case(
+        When(Q(**{f"{left}__isnull": False}, **{left: F(right)}), then=Value(True)),
+        default=Value(False),
+        output_field=BooleanField(),
+    )
+
+
+def _blank_to_null(field):
+    return NullIf(Trim(field), Value(""))
 
 
 # ── Tab 1: Asset ID / Serial Match ─────────────────────────────────────────────
 
 def _build_id_match(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
-    qs = _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids).filter(
-        assigned_asset__isnull=False
+    # Matching is done in SQL: counts come from one aggregate and only the mismatched
+    # rows are fetched. Blank on either side counts as unmatched — can't confirm a match
+    # without both present (NULL = NULL is not true, so the Case falls to False).
+    qs = (
+        _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids,
+                    device_fields=("asset_tag", "serial"), asset_fields=("asset_tag", "serial"))
+        .filter(assigned_asset__isnull=False)
+        .annotate(
+            _dev_tag=_blank_to_null("asset_tag"),
+            _ast_tag=_blank_to_null("assigned_asset__asset_tag"),
+            _dev_serial=_blank_to_null("serial"),
+            _ast_serial=_blank_to_null("assigned_asset__serial"),
+        )
+        .annotate(
+            _id_match=_both_present_and_equal("_dev_tag", "_ast_tag"),
+            _serial_match=_both_present_and_equal("_dev_serial", "_ast_serial"),
+        )
     )
 
-    total = 0
-    asset_id_matched = 0
-    serial_matched = 0
+    counts = qs.order_by().aggregate(
+        total=Count("pk"),
+        id_matched=Count("pk", filter=Q(_id_match=True)),
+        serial_matched=Count("pk", filter=Q(_serial_match=True)),
+    )
+    total = counts["total"]
+    asset_id_matched = counts["id_matched"]
+    serial_matched = counts["serial_matched"]
+
     rows = []
-
-    for device in qs.iterator(chunk_size=2000):
+    for device in qs.filter(Q(_id_match=False) | Q(_serial_match=False)).iterator(chunk_size=2000):
         asset = device.assigned_asset
-        total += 1
-
-        dev_tag = (device.asset_tag or "").strip()
-        ast_tag = (asset.asset_tag or "").strip()
-        # Blank on either side counts as unmatched — can't confirm a match without both present.
-        id_match = bool(dev_tag) and bool(ast_tag) and dev_tag == ast_tag
-
-        dev_serial = (device.serial or "").strip()
-        ast_serial = (asset.serial or "").strip()
-        serial_match = bool(dev_serial) and bool(ast_serial) and dev_serial == ast_serial
-
-        if id_match:
-            asset_id_matched += 1
-        if serial_match:
-            serial_matched += 1
-
-        if not id_match or not serial_match:
-            row = _device_row_base(device)
-            row.update({
-                "asset_pk": asset.pk,
-                "device_asset_tag": device.asset_tag or "—",
-                "asset_asset_tag": asset.asset_tag or "—",
-                "id_match": id_match,
-                "device_serial": device.serial or "—",
-                "asset_serial": asset.serial or "—",
-                "serial_match": serial_match,
-            })
-            rows.append(row)
+        row = _device_row_base(device)
+        row.update({
+            "asset_pk": asset.pk,
+            "device_asset_tag": device.asset_tag or "—",
+            "asset_asset_tag": asset.asset_tag or "—",
+            "id_match": device._id_match,
+            "device_serial": device.serial or "—",
+            "asset_serial": asset.serial or "—",
+            "serial_match": device._serial_match,
+        })
+        rows.append(row)
 
     id_pct, id_status = _coverage_status(asset_id_matched, total)
     serial_pct, serial_status = _coverage_status(serial_matched, total)
@@ -144,17 +191,17 @@ def _build_no_asset(site_ids=None, manufacturer_ids=None, device_type_ids=None, 
 
 def _build_no_contract(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
     qs = (
-        _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids)
-        .annotate(
-            _has_active_contract=Exists(_active_support_assignments_subquery()),
-            _asset_support_state=_asset_state_subquery(),
-        )
+        _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids, asset_fields=("asset_tag",))
+        .annotate(_has_active_contract=Exists(_active_support_assignments_subquery()))
         .filter(_has_active_contract=False)
         # Assets intentionally marked Excluded (lab/spare/decommission_planned, etc.) are
         # not a real coverage gap — drop them rather than flagging them as missing a contract.
-        # NULL-safe: plain .exclude(_asset_support_state="excluded") would also drop devices
-        # with no asset at all, since SQL's NOT (NULL = 'excluded') is NULL, not true.
-        .filter(Q(_asset_support_state__isnull=True) | ~Q(_asset_support_state="excluded"))
+        # NULL-safe: the isnull branch keeps devices with no asset (LEFT JOIN → NULL) and
+        # assets with no support_state, which a bare exclude(state="excluded") would drop.
+        .filter(
+            Q(assigned_asset__support_state__isnull=True)
+            | ~Q(assigned_asset__support_state="excluded")
+        )
     )
 
     rows = []
@@ -176,31 +223,31 @@ def _build_no_contract(site_ids=None, manufacturer_ids=None, device_type_ids=Non
 # ── Tab 4: Warranty-Only Support ───────────────────────────────────────────────
 
 def _build_warranty_only(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
-    qs = _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids).filter(
-        assigned_asset__isnull=False
-    ).order_by("device_type__manufacturer__name", "device_type__model", "site__name", "name")
+    qs = (
+        _dv_base_qs(
+            site_ids, manufacturer_ids, device_type_ids, tenant_ids,
+            asset_fields=("warranty_end", "warranty_type__sku", "warranty_type__name"),
+            asset_related=("warranty_type",),
+        )
+        .filter(assigned_asset__support_reason="covered_warranty")
+        .order_by("device_type__manufacturer__name", "device_type__model", "site__name", "name")
+    )
 
     dt_groups = defaultdict(list)
     dt_info = {}
 
     for device in qs.iterator(chunk_size=2000):
         asset = device.assigned_asset
-        if asset.support_reason != "covered_warranty":
-            continue
-
         dt_pk = device.device_type_id
         if dt_pk not in dt_info:
-            mfr = device.device_type.manufacturer.name if device.device_type and device.device_type.manufacturer else ""
-            model = device.device_type.model if device.device_type else ""
-            dt_info[dt_pk] = {
-                "pk": dt_pk,
-                "name": f"{mfr} {model}".strip() if mfr else model,
-            }
+            dt_info[dt_pk] = {"pk": dt_pk, "name": _device_type_label(device.device_type)}
 
         row = _device_row_base(device)
         row.update({
             "asset_pk": asset.pk,
-            "warranty_type": asset.get_warranty_type_display() if asset.warranty_type else "—",
+            # warranty_type is a FK to WarrantyType (was a choice field, hence the old
+            # get_warranty_type_display() call that no longer exists).
+            "warranty_type": str(asset.warranty_type) if asset.warranty_type_id else "—",
             "warranty_end": asset.warranty_end,
         })
         dt_groups[dt_pk].append(row)
@@ -274,27 +321,29 @@ def _build_duplicate_serials(site_ids=None, manufacturer_ids=None, device_type_i
 # ── Tab 6: Device Type Mismatch ────────────────────────────────────────────────
 
 def _build_device_type_mismatch(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
-    from netbox_inventory.models import Asset
-
-    qs = _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids).filter(
-        assigned_asset__isnull=False
-    ).prefetch_related(None).prefetch_related(
-        Prefetch('assigned_asset', queryset=Asset.objects.select_related('device_type__manufacturer'))
+    qs = (
+        _dv_base_qs(
+            site_ids, manufacturer_ids, device_type_ids, tenant_ids,
+            asset_fields=("asset_tag", "device_type__model", "device_type__manufacturer__name"),
+            asset_related=("device_type__manufacturer",),
+        )
+        .filter(assigned_asset__isnull=False)
+        # An asset with no device type at all also counts as a mismatch.
+        .filter(
+            Q(assigned_asset__device_type__isnull=True)
+            | ~Q(assigned_asset__device_type=F("device_type"))
+        )
     )
 
     rows = []
     for device in qs.iterator(chunk_size=2000):
         asset = device.assigned_asset
-        if asset.device_type_id == device.device_type_id:
-            continue
-        a_mfr = asset.device_type.manufacturer.name if asset.device_type and asset.device_type.manufacturer else ""
-        a_model = asset.device_type.model if asset.device_type else ""
         row = _device_row_base(device)
         row.update({
             "asset_pk": asset.pk,
             "asset_tag": asset.asset_tag or "—",
             "asset_device_type_pk": asset.device_type_id,
-            "asset_device_type": f"{a_mfr} {a_model}".strip() if a_mfr else a_model,
+            "asset_device_type": _device_type_label(asset.device_type),
         })
         rows.append(row)
 
@@ -304,15 +353,13 @@ def _build_device_type_mismatch(site_ids=None, manufacturer_ids=None, device_typ
 # ── Tab 7: Disposed/Retired Asset on an In-Scope Device ───────────────────────
 
 def _build_stale_asset_status(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
-    qs = _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids).filter(
-        assigned_asset__isnull=False
-    )
+    qs = _dv_base_qs(
+        site_ids, manufacturer_ids, device_type_ids, tenant_ids, asset_fields=("asset_tag", "status")
+    ).filter(assigned_asset__status__in=("retired", "disposed"))
 
     rows = []
     for device in qs.iterator(chunk_size=2000):
         asset = device.assigned_asset
-        if asset.status not in ("retired", "disposed"):
-            continue
         row = _device_row_base(device)
         row.update({
             "asset_pk": asset.pk,
@@ -328,15 +375,13 @@ def _build_stale_asset_status(site_ids=None, manufacturer_ids=None, device_type_
 # ── Tab 8: Missing Owning Tenant ───────────────────────────────────────────────
 
 def _build_missing_tenant(site_ids=None, manufacturer_ids=None, device_type_ids=None, tenant_ids=None):
-    qs = _dv_base_qs(site_ids, manufacturer_ids, device_type_ids, tenant_ids).filter(
-        assigned_asset__isnull=False
-    )
+    qs = _dv_base_qs(
+        site_ids, manufacturer_ids, device_type_ids, tenant_ids, asset_fields=("asset_tag",)
+    ).filter(assigned_asset__isnull=False, assigned_asset__owning_tenant__isnull=True)
 
     rows = []
     for device in qs.iterator(chunk_size=2000):
         asset = device.assigned_asset
-        if asset.owning_tenant_id is not None:
-            continue
         row = _device_row_base(device)
         row.update({
             "asset_pk": asset.pk,
