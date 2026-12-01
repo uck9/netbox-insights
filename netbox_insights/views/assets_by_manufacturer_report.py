@@ -39,7 +39,7 @@ def _build_assets_by_manufacturer(site_ids=None, device_type_ids=None, owning_te
         owning_tenant_ids=owning_tenant_ids, manufacturer_ids=manufacturer_ids,
         exclude_retired=exclude_retired,
     )
-    qs = qs.order_by('device_type__manufacturer__name', 'device_type__model', 'asset_tag')
+    qs = qs.order_by('device_type__manufacturer__name', 'device_type__model', 'asset_tag', 'pk')
 
     manufacturers = []
     mfr = model = None

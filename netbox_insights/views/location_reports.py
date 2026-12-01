@@ -24,6 +24,24 @@ def _mismatch_resolve_site(asset):
     return None
 
 
+# Columns the Installed-At reports read; full rows made model building most of each tab's
+# load time. An unlisted field still works but costs one query per row.
+_MISMATCH_FIELDS = (
+    'id', 'name', 'asset_tag', 'serial', 'status',
+    'installed_at', 'device', 'installed_site_override', 'rack', 'storage_location',
+    'owning_tenant', 'device_type',
+    'installed_at__manufacturer', 'installed_at__manufacturer__name', 'installed_at__vendor_site_id',
+    'installed_at__customer_name', 'installed_at__address', 'installed_at__city', 'installed_at__state',
+    'installed_at__postcode', 'installed_at__country',
+    'device__name', 'device__status', 'device__site', 'device__site__name',
+    'installed_site_override__name',
+    'rack__name', 'rack__site', 'rack__site__name',
+    'storage_location__name', 'storage_location__site', 'storage_location__site__name',
+    'owning_tenant__name',
+    'device_type__model', 'device_type__manufacturer__name',
+)
+
+
 def _mismatch_qs(site_ids=None, manufacturer_ids=None, exclude_retired=True):
     from netbox_inventory.models import Asset
 
@@ -41,6 +59,7 @@ def _mismatch_qs(site_ids=None, manufacturer_ids=None, exclude_retired=True):
             'device_type__manufacturer',
         )
         .prefetch_related('installed_at__sites')
+        .only(*_MISMATCH_FIELDS)
         .distinct()
     )
 

@@ -499,7 +499,7 @@ def _build_hardware_budget_by_device(site_ids=None, device_type_ids=None, owning
         include_decommission_planned=True,
         exclude_spare_unassigned=False,
     ).order_by("device__site__name", "installed_site_override__name",
-               "owning_tenant__name", "tracked_eox_date")
+               "owning_tenant__name", "tracked_eox_date", "pk")
 
     # site_pk -> ot_pk -> list of asset rows
     rows: dict = defaultdict(lambda: defaultdict(list))
