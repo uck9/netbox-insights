@@ -20,6 +20,14 @@ class ReportCheckboxInput(forms.CheckboxInput):
 
 
 class ContractCoverageFilterForm(forms.Form):
+    contract_scope = forms.ChoiceField(
+        choices=(("alc", "ALC only"), ("all", "ALC + EA")),
+        required=False,
+        initial="alc",
+        label="Contracts",
+        help_text="By Contract Year tab: list devices whose current contract is ALC only, or ALC and EA.",
+        widget=forms.Select(attrs={"class": "form-select form-select-sm"}),
+    )
     active_only = forms.BooleanField(
         required=False,
         initial=True,

@@ -10,9 +10,19 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h2 class="mb-0">{% trans "Contract Coverage Reports" %}</h2>
   <div class="d-flex align-items-center gap-2">
-    <a href="{{ csv_url }}" class="btn btn-sm btn-success">
-      <i class="mdi mdi-download"></i> {% trans "Export CSV" %}
-    </a>
+    {% if report_key == "by_year" %}
+      <a href="{{ device_csv_url }}" class="btn btn-sm btn-success"
+         title="{% trans 'One row per device: contract, SKUs, asset and hardware lifecycle details' %}">
+        <i class="mdi mdi-download"></i> {% trans "Export Device Detail CSV" %}
+      </a>
+      <a href="{{ csv_url }}" class="btn btn-sm btn-outline-success">
+        <i class="mdi mdi-download"></i> {% trans "Export Summary CSV" %}
+      </a>
+    {% else %}
+      <a href="{{ csv_url }}" class="btn btn-sm btn-success">
+        <i class="mdi mdi-download"></i> {% trans "Export CSV" %}
+      </a>
+    {% endif %}
     <a href="{{ eox_url }}" class="btn btn-sm btn-outline-secondary">
       <i class="mdi mdi-calendar-alert me-1"></i>{% trans "EoX Reports" %}
     </a>
@@ -44,6 +54,17 @@
         <label class="form-label form-label-sm mb-1">{% trans "Tenant" %}</label>
         {{ form.tenant }}
       </div>
+      {% if report_key == "by_year" %}
+      <div class="col-auto">
+        <label class="form-label form-label-sm mb-1" for="id_contract_scope">{% trans "Contracts" %}</label>
+        <select name="contract_scope" id="id_contract_scope" class="form-select form-select-sm">
+          <option value="alc"{% if contract_scope != "all" %} selected{% endif %}>{% trans "ALC only" %}</option>
+          <option value="all"{% if contract_scope == "all" %} selected{% endif %}>{% trans "ALC + EA" %}</option>
+        </select>
+      </div>
+      {% else %}
+        <input type="hidden" name="contract_scope" value="{{ contract_scope }}">
+      {% endif %}
       <div class="col-auto d-flex flex-column gap-2 justify-content-end">
         <div class="form-check mb-1">
           <input class="form-check-input" type="checkbox" name="active_only" id="id_active_only"{% if active_only %} checked{% endif %}>
@@ -427,19 +448,67 @@
 {% elif report_key == "by_year" %}
 
 <p class="text-muted mb-3">
-  {% trans "Contract expiry by year. A-la-carte (ALC) contracts on Cisco hardware expiring before " %}{{ ea_cutoff_year }}
-  {% trans "are flagged as potential candidates for EA attachment." %}
+  {% if contract_scope == "all" %}
+    {% trans "Devices by the year their current support contract (ALC or EA) ends." %}
+  {% else %}
+    {% trans "Devices by the year their current A-la-carte (ALC) support contract ends. Devices whose current contract is EA are hidden; choose ALC + EA under Contracts to include them." %}
+  {% endif %}
+  {% trans "A device's current contract is its soonest-ending active support contract, or its most recently expired one if none is active. ALC contracts on Cisco hardware ending before" %} {{ ea_cutoff_year }}
+  {% trans "are flagged as candidates for EA attachment." %}
 </p>
 
 {% if not years %}
   <div class="alert alert-info">
     <i class="mdi mdi-information-outline me-1"></i>
-    {% trans "No contracts with expiry dates found." %}
+    {% trans "No devices with contract end dates found." %}
   </div>
-{% endif %}
+{% else %}
+
+{# ── Summary across years ── #}
+<div class="card mb-4">
+  <div class="card-header"><h5 class="mb-0"><i class="mdi mdi-calendar-range me-1 text-muted"></i>{% trans "Summary" %}</h5></div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-sm table-hover mb-0">
+        <thead class="table-dark">
+          <tr>
+            <th>{% trans "Year" %}</th>
+            <th class="text-end">{% trans "ALC Devices" %}</th>
+            {% if contract_scope == "all" %}<th class="text-end">{% trans "EA Devices" %}</th>{% endif %}
+            <th class="text-end">{% trans "Total Devices" %}</th>
+            <th class="text-end" title="{% trans 'Cisco devices on ALC contracts ending before' %} {{ ea_cutoff_year }}">{% trans "EA Eligible" %}</th>
+            <th class="text-end">{% trans "Contracts" %}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for year_data in years %}
+          <tr>
+            <td><a href="#year-{{ year_data.year }}"><span class="badge text-bg-{{ year_data.year_status }}">{{ year_data.year }}</span></a></td>
+            <td class="text-end">{{ year_data.alc_total }}</td>
+            {% if contract_scope == "all" %}<td class="text-end">{{ year_data.ea_total }}</td>{% endif %}
+            <td class="text-end fw-bold">{{ year_data.total }}</td>
+            <td class="text-end">{{ year_data.ea_eligible_total|default:"—" }}</td>
+            <td class="text-end">{{ year_data.contracts|length }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot class="table-group-divider">
+          <tr class="fw-bold">
+            <td>{% trans "Total" %}</td>
+            <td class="text-end">{{ grand_alc_total }}</td>
+            {% if contract_scope == "all" %}<td class="text-end">{{ grand_ea_total }}</td>{% endif %}
+            <td class="text-end">{{ grand_total }}</td>
+            <td class="text-end">{{ grand_ea_eligible_total|default:"—" }}</td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  </div>
+</div>
 
 {% for year_data in years %}
-<div class="card mb-4">
+<div class="card mb-4" id="year-{{ year_data.year }}">
   <div class="card-header d-flex justify-content-between align-items-center">
     <h5 class="mb-0">
       <i class="mdi mdi-calendar me-1 text-muted"></i>
@@ -447,22 +516,18 @@
     </h5>
     <div class="d-flex align-items-center gap-2 flex-wrap">
       {% if year_data.alc_total %}
-        <span class="badge text-bg-primary" title="A-la-carte contracts">
-          ALC: {{ year_data.alc_total }}
-        </span>
+        <span class="badge text-bg-primary" title="A-la-carte contracts">ALC: {{ year_data.alc_total }}</span>
       {% endif %}
       {% if year_data.ea_total %}
-        <span class="badge text-bg-success" title="Enterprise Agreement contracts">
-          EA: {{ year_data.ea_total }}
-        </span>
+        <span class="badge text-bg-success" title="Enterprise Agreement contracts">EA: {{ year_data.ea_total }}</span>
       {% endif %}
       {% if year_data.ea_eligible_total %}
-        <span class="badge text-bg-info"
-              title="Cisco ALC devices eligible for EA attachment before {{ ea_cutoff_year }}">
+        <span class="badge text-bg-info" title="Cisco ALC devices eligible for EA attachment before {{ ea_cutoff_year }}">
           <i class="mdi mdi-star me-1"></i>{{ year_data.ea_eligible_total }} EA eligible
         </span>
       {% endif %}
       <span class="badge text-bg-secondary">{{ year_data.total }} device{{ year_data.total|pluralize }}</span>
+      <a href="#" class="small ms-2">{% trans "Top" %}</a>
     </div>
   </div>
   <div class="card-body p-0">
@@ -472,11 +537,9 @@
           <tr>
             <th style="min-width:160px">{% trans "Contract" %}</th>
             <th style="min-width:60px">{% trans "Type" %}</th>
-            <th style="min-width:110px">{% trans "Expires" %}</th>
+            <th style="min-width:110px">{% trans "Ends" %}</th>
             <th class="text-center" style="min-width:70px">{% trans "Devices" %}</th>
-            <th class="text-center" style="min-width:70px" title="{% trans 'Cisco devices (may be eligible for EA attachment)' %}">
-              {% trans "Cisco" %}
-            </th>
+            <th class="text-center" style="min-width:70px">{% trans "Cisco" %}</th>
             <th style="min-width:120px">{% trans "EA Eligible" %}</th>
             <th style="min-width:200px">{% trans "Tenants" %}</th>
           </tr>
@@ -484,48 +547,23 @@
         <tbody>
           {% for contract in year_data.contracts %}
           <tr {% if contract.ea_eligible %}class="table-info"{% endif %}>
+            <td><a href="{% url 'plugins:netbox_inventory:contract' pk=contract.contract_pk %}">{{ contract.contract_id }}</a></td>
             <td>
-              {% if contract.contract_pk %}
-                <a href="{% url 'plugins:netbox_inventory:contract' pk=contract.contract_pk %}">{{ contract.contract_id }}</a>
-              {% else %}
-                {{ contract.contract_id }}
-              {% endif %}
+              <span class="badge text-bg-{% if contract.contract_type == 'support-ea' %}success{% else %}primary{% endif %}">{{ contract.contract_type_label }}</span>
             </td>
-            <td>
-              <span class="badge text-bg-{% if contract.contract_type == 'support-ea' %}success{% else %}primary{% endif %}">
-                {{ contract.contract_type_label }}
-              </span>
-            </td>
-            <td>
-              <span {{ contract.end_date|date_badge_class }}>{{ contract.end_date }}</span>
-            </td>
-            <td class="text-center fw-bold">
-              <a href="{{ list_url }}?contract_type={{ contract.contract_type }}{% if active_only %}&status=active{% endif %}"
-                 class="fw-bold" target="_blank" rel="noopener noreferrer">{{ contract.device_count }}</a>
-            </td>
-            <td class="text-center">
-              {% if contract.cisco_count %}
-                <span class="badge text-bg-secondary" title="Cisco devices on this contract">{{ contract.cisco_count }}</span>
-              {% else %}
-                <span class="text-muted">—</span>
-              {% endif %}
-            </td>
+            <td><span {{ contract.end_date|date_badge_class }}>{{ contract.end_date }}</span></td>
+            <td class="text-center fw-bold">{{ contract.device_count }}</td>
+            <td class="text-center">{{ contract.cisco_count|default:"—" }}</td>
             <td>
               {% if contract.ea_eligible %}
-                <span class="badge text-bg-info">
-                  <i class="mdi mdi-star me-1"></i>{{ contract.ea_eligible_count }} Cisco device{{ contract.ea_eligible_count|pluralize }}
-                </span>
+                <span class="badge text-bg-info"><i class="mdi mdi-star me-1"></i>{{ contract.ea_eligible_count }} Cisco device{{ contract.ea_eligible_count|pluralize }}</span>
               {% else %}
                 <span class="text-muted">—</span>
               {% endif %}
             </td>
             <td class="small">
               {% for tenant in contract.tenants %}
-                {% if tenant.pk %}
-                  <a href="{% url 'tenancy:tenant' pk=tenant.pk %}">{{ tenant.name }}</a>
-                {% else %}
-                  <span class="text-muted">{{ tenant.name }}</span>
-                {% endif %}
+                {% if tenant.pk %}<a href="{% url 'tenancy:tenant' pk=tenant.pk %}">{{ tenant.name }}</a>{% else %}<span class="text-muted">{{ tenant.name }}</span>{% endif %}
                 ({{ tenant.count }}){% if not forloop.last %}, {% endif %}
               {% endfor %}
             </td>
@@ -534,9 +572,58 @@
         </tbody>
       </table>
     </div>
+
+    <div class="px-3 pt-3 pb-1 fw-semibold small text-muted text-uppercase">
+      {% trans "Devices" %} ({{ year_data.devices|length }})
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover table-sm mb-0 small">
+        <thead class="table-light">
+          <tr>
+            <th>{% trans "Device" %}</th>
+            <th>{% trans "Site" %}</th>
+            <th>{% trans "Tenant" %}</th>
+            <th>{% trans "Device Type" %}</th>
+            <th>{% trans "Asset Tag" %}</th>
+            <th>{% trans "Serial" %}</th>
+            <th>{% trans "Contract" %}</th>
+            <th>{% trans "SKU(s)" %}</th>
+            <th>{% trans "Coverage Ends" %}</th>
+            <th>{% trans "EoX" %}</th>
+            <th>{% trans "Warranty End" %}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for d in year_data.devices %}
+          <tr>
+            <td class="text-nowrap">
+              <a href="{% url 'dcim:device' pk=d.pk %}">{{ d.name }}</a>
+              {% if d.ea_eligible %}<i class="mdi mdi-star text-info" title="{% trans 'Cisco ALC device: EA attachment candidate' %}"></i>{% endif %}
+              {% if d.exclude_from_lifecycle_planning %}<i class="mdi mdi-cancel text-muted" title="{% trans 'Excluded from lifecycle planning' %}"></i>{% endif %}
+            </td>
+            <td>{% if d.site_pk %}<a href="{% url 'dcim:site' pk=d.site_pk %}">{{ d.site }}</a>{% else %}—{% endif %}</td>
+            <td>{{ d.tenant|default:"—" }}</td>
+            <td>{{ d.device_type }}</td>
+            <td>{% if d.asset_pk %}<a href="{% url 'plugins:netbox_inventory:asset' pk=d.asset_pk %}">{{ d.asset_tag|default:"(no tag)" }}</a>{% else %}<span class="text-muted">{% trans "No asset" %}</span>{% endif %}</td>
+            <td class="font-monospace">{{ d.asset_serial|default:d.device_serial|default:"—" }}</td>
+            <td class="text-nowrap">
+              <a href="{% url 'plugins:netbox_inventory:contract' pk=d.contract_pk %}">{{ d.contract_id }}</a>
+              <span class="badge text-bg-{% if d.contract_type == 'support-ea' %}success{% else %}primary{% endif %}">{{ d.contract_type_label }}</span>
+            </td>
+            <td>{{ d.skus|default:"—" }}</td>
+            <td class="text-nowrap"><span {{ d.end_date|date_badge_class }}>{{ d.end_date }}</span></td>
+            <td class="text-nowrap">{{ d.eox_date|default:"—" }}</td>
+            <td class="text-nowrap">{{ d.warranty_end|default:"—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 </div>
 {% endfor %}
+
+{% endif %}
 
 {% endif %}
 {% endblock content %}

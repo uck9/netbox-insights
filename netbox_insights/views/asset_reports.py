@@ -20,6 +20,21 @@ SUPPORT_CONTRACT_TYPES = ("support-alc", "support-ea")
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
+# Columns the asset-based reports read (asset EoX/coverage, hardware budget, assets by
+# manufacturer). Loading full Asset/Device/Site/DeviceType rows for ~6k assets spent most
+# of each report's 2-4s building model instances; a field read that is not listed here
+# still works, but costs one extra query per row, so keep this in step with the builders.
+ASSET_REPORT_FIELDS = (
+    "id", "name", "asset_tag", "serial", "status", "allocation_status", "support_state", "support_reason",
+    "planned_decommission_date", "exclude_from_lifecycle_planning",
+    "device_type", "owning_tenant", "device", "installed_site_override",
+    "device_type__model", "device_type__manufacturer__name",
+    "owning_tenant__name",
+    "device__name", "device__site", "device__site__name",
+    "installed_site_override__name",
+)
+
+
 def _asset_base_qs():
     from netbox_inventory.models import Asset
     from netbox_inventory.models.hardware import HardwareLifecycle
@@ -49,6 +64,7 @@ def _asset_base_qs():
             "device__site",
             "installed_site_override",
         )
+        .only(*ASSET_REPORT_FIELDS)
     )
 
 
@@ -130,7 +146,7 @@ def _eox_qs(site_ids=None, device_type_ids=None, owning_tenant_ids=None,
         exclude_retired=exclude_retired,
     )
     if order_by:
-        qs = qs.order_by(*order_by)
+        qs = qs.order_by(*order_by, "pk")  # pk: stable order for ties
     return qs
 
 
@@ -607,7 +623,7 @@ def _coverage_qs(site_ids=None, device_type_ids=None, owning_tenant_ids=None,
         exclude_retired=exclude_retired,
     )
     if order_by:
-        qs = qs.order_by(*order_by)
+        qs = qs.order_by(*order_by, "pk")  # pk: stable order for ties
     return qs
 
 
@@ -697,7 +713,7 @@ def _build_asset_uncovered(site_ids=None, device_type_ids=None,
             _contract_end_date=Subquery(active_contract_qs.values("_eff")[:1]),
         )
         .order_by("device__site__name", "installed_site_override__name",
-                  "owning_tenant__name", "device_type__manufacturer__name", "device_type__model"),
+                  "owning_tenant__name", "device_type__manufacturer__name", "device_type__model", "pk"),
         site_ids=site_ids, device_type_ids=device_type_ids,
         owning_tenant_ids=owning_tenant_ids, manufacturer_ids=manufacturer_ids,
         exclude_retired=exclude_retired,

@@ -30,6 +30,9 @@ def _filtered_license_qs(model, site_ids=None, device_type_ids=None, owning_tena
         model.objects.select_related(
             "sku__manufacturer",
             "asset__owning_tenant",
+            # str(asset) reads asset.hardware_type: one device type query per row otherwise.
+            "asset__device_type",
+            "asset__module_type",
             "asset__device__site",
             "asset__installed_site_override",
         )

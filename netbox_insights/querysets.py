@@ -14,6 +14,7 @@ SUPPORT_CONTRACT_TYPES = ("support-alc", "support-ea")
 
 __all__ = (
     'device_insights_queryset',
+    'device_eox_queryset',
     'device_api_queryset',
     'enrich_devices',
 )
@@ -119,6 +120,36 @@ def device_insights_queryset(base_qs=None):
     )
 
 
+def _lifecycle_subquery():
+    return hardware.HardwareLifecycle.objects.filter(
+        assigned_object_type=_get_device_type_ct(),
+        assigned_object_id=OuterRef("device_type_id"),
+    ).annotate(
+        tracked_eox_date=Case(
+            When(support_basis="security", then=F("end_of_security")),
+            When(support_basis="support", then=F("end_of_support")),
+            default=F("end_of_support"),
+            output_field=DateField(),
+        )
+    )
+
+
+def device_eox_queryset(base_qs=None):
+    """
+    Lean queryset for the EoX reports: only tracked_eox_date is annotated.
+
+    Full-scan reports must not use device_insights_queryset(): its ~17 correlated
+    lifecycle/contract subqueries per row made each EoX tab take ~12s on ~4.9k devices.
+    """
+    qs = base_qs or Device.objects.all()
+    return (
+        qs.annotate(tracked_eox_date=Subquery(_lifecycle_subquery().values("tracked_eox_date")[:1]))
+        .select_related("device_type__manufacturer", "site", "tenant")
+        .exclude(status="unmanaged")
+        .exclude(status="passive")
+    )
+
+
 def device_api_queryset(base_qs=None):
     """
     Lean queryset for the API. Lifecycle details are populated in Python by
@@ -156,7 +187,10 @@ def device_api_queryset(base_qs=None):
                 active_support_assignments.values("_effective_end_date")[:1]
             ),
         )
-        .select_related("device_type__manufacturer", "site", "tenant", "tenant__group", "role")
+        # assigned_asset: support state in the serializer; tags: NetBoxModelSerializer.
+        # Without these each was one query per device (~350 extra per 200-device page).
+        .select_related("device_type__manufacturer", "site", "tenant", "tenant__group", "role", "assigned_asset")
+        .prefetch_related("tags")
         .exclude(status="unmanaged")
         .exclude(status="passive")
     )

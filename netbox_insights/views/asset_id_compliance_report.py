@@ -97,6 +97,19 @@ def _compliance_row(asset, category, category_labels):
     }
 
 
+# Columns this report reads; full rows made model building most of its load time.
+# An unlisted field still works but costs one query per row.
+_COMPLIANCE_FIELDS = (
+    'id', 'name', 'asset_tag', 'serial', 'status',
+    'device', 'installed_site_override', 'purchase', 'owning_tenant', 'device_type',
+    'device__name', 'device__status', 'device__site', 'device__site__name',
+    'installed_site_override__name',
+    'purchase__name', 'purchase__description',
+    'owning_tenant__name',
+    'device_type__model', 'device_type__manufacturer__name',
+)
+
+
 def _build_asset_id_compliance(site_ids=None, device_type_ids=None, owning_tenant_ids=None,
                                 manufacturer_ids=None, exclude_retired=True):
     from netbox_inventory.models import Asset
@@ -104,7 +117,7 @@ def _build_asset_id_compliance(site_ids=None, device_type_ids=None, owning_tenan
     qs = Asset.objects.filter(module_type__isnull=True).select_related(
         'device__site', 'installed_site_override', 'purchase',
         'owning_tenant', 'device_type__manufacturer', 'device',
-    )
+    ).only(*_COMPLIANCE_FIELDS)
     qs = _apply_filters(
         qs, site_ids=site_ids, device_type_ids=device_type_ids,
         owning_tenant_ids=owning_tenant_ids, manufacturer_ids=manufacturer_ids,
