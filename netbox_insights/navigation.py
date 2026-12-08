@@ -13,6 +13,11 @@ menu = PluginMenu(
                 link_text="Device Insights",
                 permissions=VIEW_INSIGHTS,
             ),
+            PluginMenuItem(
+                link="plugins:netbox_insights:support_status_report",
+                link_text="Supported / Unsupported Status",
+                permissions=VIEW_INSIGHTS,
+            ),
         )),
         ("Lifecycle", (
             PluginMenuItem(
