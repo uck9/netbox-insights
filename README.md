@@ -83,6 +83,19 @@ PLUGINS_CONFIG = {
   }
   ```
 
+- **`support_status`** (object): configures the Supported / Unsupported report (`reports/support-status/`), which draws two pie charts — overall supported/unsupported split, and a breakdown of *why* unsupported devices are unsupported — scoped by the same filters as the Device Insights list. Reads plain device custom fields (no `netbox_compliance` dependency). Defaults:
+
+  ```python
+  {
+      'status_cf': 'device_health_status',      # select CF: drives the main pie
+      'detail_cf': 'device_health_detail',      # select CF: drives the unsupported breakdown pie
+      'supported_values': ['supported'],        # raw CF values counted as "supported"
+      'unsupported_values': ['unsupported'],    # raw CF values counted as "unsupported"
+  }
+  ```
+
+  Devices whose `status_cf` value is blank or isn't in either list are counted separately as "No Status Set" so the totals always reconcile with the filtered device count. Choice labels/colors for the breakdown pie are read from the `detail_cf` custom field's choice set when available.
+
 ## Credits
 
 Based on the NetBox plugin tutorial:
