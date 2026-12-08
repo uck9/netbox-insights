@@ -1,0 +1,141 @@
+{% extends 'base/layout.html' %}
+{% load i18n %}
+
+{% block title %}{% trans "Support Status" %}{% endblock %}
+
+{% block content %}
+{% url 'plugins:netbox_insights:deviceinsight_list' as device_list_url %}
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h2 class="mb-0">{% trans "Support Status" %}</h2>
+  <a href="{{ list_url }}" class="btn btn-sm btn-outline-secondary">
+    <i class="mdi mdi-table-eye"></i> {% trans "View matching devices" %}
+  </a>
+</div>
+
+{# ── Filter bar: same filterset/form as the Device Insights list ── #}
+<div class="card mb-3">
+  <div class="card-body py-2">
+    <form method="get" class="row g-3 align-items-end">
+      {% for field in form.visible_fields %}
+        <div class="col-auto">
+          <label class="form-label form-label-sm mb-1" for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {{ field }}
+        </div>
+      {% endfor %}
+      <div class="col-auto d-flex gap-2">
+        <button type="submit" class="btn btn-sm btn-primary">
+          <i class="mdi mdi-filter"></i> {% trans "Apply" %}
+        </button>
+        <a href="{{ clear_url }}" class="btn btn-sm btn-outline-secondary">
+          {% trans "Clear" %}
+        </a>
+      </div>
+    </form>
+    {% if form.errors %}
+      <div class="text-danger small mt-2">{{ form.errors }}</div>
+    {% endif %}
+    <p class="text-muted small mb-0 mt-2">
+      <i class="mdi mdi-information-outline me-1"></i>
+      {% trans "These are the same filters used on the Device Insights list — hold Ctrl / Cmd to select multiple values." %}
+    </p>
+  </div>
+</div>
+
+<p class="text-muted mb-3">
+  {% blocktrans trimmed count counter=device_count %}
+    {{ device_count }} device matches the current filters.
+  {% plural %}
+    {{ device_count }} devices match the current filters.
+  {% endblocktrans %}
+</p>
+
+<div class="row">
+  {# ── Pie 1: Supported vs Unsupported ── #}
+  <div class="col-md-6 mb-4">
+    <div class="card h-100">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">
+          <i class="mdi mdi-chart-donut me-1 text-muted"></i>
+          {% trans "Supported vs Unsupported" %}
+        </h5>
+        <span class="badge text-bg-secondary">{{ support_status.status_total }} device{{ support_status.status_total|pluralize }}</span>
+      </div>
+      <div class="card-body">
+        {% if support_status.status_slices %}
+        <div class="d-flex align-items-center gap-4 flex-wrap">
+          <div class="rounded-circle flex-shrink-0" style="width:180px;height:180px;background:{{ support_status.status_gradient }};"></div>
+          <ul class="list-unstyled mb-0 flex-grow-1">
+            {% for s in support_status.status_slices %}
+            <li class="d-flex align-items-center justify-content-between mb-2 gap-3">
+              <span>
+                <span class="d-inline-block rounded-circle me-2" style="width:10px;height:10px;background:{{ s.color }};"></span>
+                {{ s.label }}
+              </span>
+              <span class="text-nowrap">
+                {% if s.url %}
+                  <a href="{{ s.url }}" target="_blank" rel="noopener noreferrer" class="fw-bold">{{ s.count }}</a>
+                {% else %}
+                  <span class="fw-bold">{{ s.count }}</span>
+                {% endif %}
+                <span class="text-muted small ms-1">({{ s.pct }}%)</span>
+              </span>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% else %}
+        <div class="alert alert-info mb-0">
+          <i class="mdi mdi-information-outline me-1"></i>
+          {% trans "No devices match the current filters." %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  {# ── Pie 2: Unsupported breakdown ── #}
+  <div class="col-md-6 mb-4">
+    <div class="card h-100">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">
+          <i class="mdi mdi-chart-donut me-1 text-muted"></i>
+          {% trans "Unsupported Breakdown" %}
+        </h5>
+        <span class="badge text-bg-secondary">{{ support_status.unsupported_count }} device{{ support_status.unsupported_count|pluralize }}</span>
+      </div>
+      <div class="card-body">
+        {% if support_status.detail_slices %}
+        <div class="d-flex align-items-center gap-4 flex-wrap">
+          <div class="rounded-circle flex-shrink-0" style="width:180px;height:180px;background:{{ support_status.detail_gradient }};"></div>
+          <ul class="list-unstyled mb-0 flex-grow-1">
+            {% for s in support_status.detail_slices %}
+            <li class="d-flex align-items-center justify-content-between mb-2 gap-3">
+              <span>
+                <span class="d-inline-block rounded-circle me-2" style="width:10px;height:10px;background:{{ s.color }};"></span>
+                {{ s.label }}
+              </span>
+              <span class="text-nowrap">
+                {% if s.url %}
+                  <a href="{{ s.url }}" target="_blank" rel="noopener noreferrer" class="fw-bold">{{ s.count }}</a>
+                {% else %}
+                  <span class="fw-bold">{{ s.count }}</span>
+                {% endif %}
+                <span class="text-muted small ms-1">({{ s.pct }}%)</span>
+              </span>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% else %}
+        <div class="alert alert-info mb-0">
+          <i class="mdi mdi-information-outline me-1"></i>
+          {% trans "No unsupported devices in the current filter." %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock content %}
