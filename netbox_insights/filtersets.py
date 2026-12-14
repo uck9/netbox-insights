@@ -1,4 +1,5 @@
 import django_filters
+from django.conf import settings
 from django.db.models import Q
 from django.utils.timezone import now
 from datetime import timedelta
@@ -13,6 +14,21 @@ from netbox_inventory.choices import AssetSupportStateChoices
 __all__ = (
     'DeviceInsightsFilterSet',
 )
+
+
+# Keep in sync with support_status_report.py's own `_DEFAULTS` -- both read the same
+# `PLUGINS_CONFIG['netbox_insights']['support_status']` block, but filtersets.py can't import
+# from views/support_status_report.py without creating a circular import (that module already
+# imports DeviceInsightsFilterSet from here).
+_SOFTWARE_EOX_DEFAULTS = {
+    "detail_cf": "device_health_detail",
+    "software_eox_values": ["10_UNSUPPORTED_SW_EOL_MAJOR"],
+}
+
+
+def _software_eox_config():
+    cfg = getattr(settings, "PLUGINS_CONFIG", {}).get("netbox_insights", {}).get("support_status", {})
+    return {**_SOFTWARE_EOX_DEFAULTS, **cfg}
 
 
 class DeviceInsightsFilterSet(PrimaryModelFilterSet):
@@ -82,7 +98,11 @@ class DeviceInsightsFilterSet(PrimaryModelFilterSet):
     )
     eox_overdue = django_filters.BooleanFilter(
         method="filter_eox_overdue",
-        label="Past end of support date",
+        label="Past Selected EoX date",
+    )
+    software_eox_overdue = django_filters.BooleanFilter(
+        method="filter_software_eox_overdue",
+        label="Software past vendor support date",
     )
 
     class Meta:
@@ -167,3 +187,19 @@ class DeviceInsightsFilterSet(PrimaryModelFilterSet):
                 tracked_eox_date__isnull=False,
                 tracked_eox_date__lt=today,
             )
+
+    def filter_software_eox_overdue(self, queryset, name, value):
+        """
+        Platform-tracked (vs. hardware-lifecycle) EoX: flags devices whose 'Device Health -
+        Detail' custom field (configurable via PLUGINS_CONFIG['netbox_insights']
+        ['support_status']) is set to one of `software_eox_values`, e.g.
+        '10_UNSUPPORTED_SW_EOL_MAJOR'.
+        """
+        cfg = _software_eox_config()
+        lookup = {
+            f"custom_field_data__{cfg['detail_cf']}__in": cfg["software_eox_values"],
+        }
+        if value:
+            return queryset.filter(**lookup)
+        else:
+            return queryset.exclude(**lookup)

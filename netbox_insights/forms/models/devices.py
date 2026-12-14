@@ -19,7 +19,7 @@ class DeviceInsightsFilterForm(PrimaryModelFilterSetForm):
     fieldsets = (
         FieldSet('q'),
         FieldSet('status', 'site_id', 'tenant_id', 'role_id', 'manufacturer_id', 'device_type', name=_('Device Details')),
-        FieldSet('eox_overdue', name=_('Hardware Lifecycle')),
+        FieldSet('eox_overdue', 'software_eox_overdue', name=_('Lifecycle')),
         FieldSet('has_active_contract', 'contract_type', 'contract_expires_within_days', name=_('Contracts')),
         FieldSet('owner_id', name=_('Ownership')),
     )
@@ -83,7 +83,17 @@ class DeviceInsightsFilterForm(PrimaryModelFilterSetForm):
     )
     eox_overdue = forms.NullBooleanField(
         required=False,
-        label="Past end of support date",
+        label="Past Selected EoX date",
+        widget=forms.Select(choices=[
+            ('', '---------'),
+            (True, 'Yes'),
+            (False, 'No'),
+        ]),
+    )
+    software_eox_overdue = forms.NullBooleanField(
+        required=False,
+        label="Software past vendor support date",
+        help_text="Based on the 'Device Health - Detail' custom field.",
         widget=forms.Select(choices=[
             ('', '---------'),
             (True, 'Yes'),
